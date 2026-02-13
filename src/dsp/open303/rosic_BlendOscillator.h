@@ -97,6 +97,9 @@ namespace rosic
     /** Reset the phaseIndex to startIndex+PhaseIndex. */
     void setPhase(double PhaseIndex);
 
+    /** Returns the current raw phase index. */
+    double getPhaseIndex() const { return phaseIndex; }
+
     //=============================================================================================
 
   protected:

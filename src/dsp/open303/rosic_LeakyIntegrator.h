@@ -40,6 +40,9 @@ namespace rosic
     /** Sets the internal state of the filter to the passed value. */
     void setState(double newState) { y1 = newState; }
 
+    /** Returns the current internal state. */
+    double getState() const { return y1; }
+
     //---------------------------------------------------------------------------------------------
     // inquiry:
 

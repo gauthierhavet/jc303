@@ -70,7 +70,9 @@ Open303::Open303()
   notch.setFrequency(7.5164);
   notch.setBandwidth(4.7);
 
-  filter.setFeedbackHighpassCutoff(150.0);
+  // Initialize feedback HP to TB-303 style (150Hz)
+  filter.setFeedbackHPEnabled(true);
+  filter.setFeedbackHPFreq(150.0);
 }
 
 Open303::~Open303()

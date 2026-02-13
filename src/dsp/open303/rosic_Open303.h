@@ -4,17 +4,16 @@
 #include "rosic_BiquadFilter.h"
 #include "rosic_BlendOscillator.h"
 #include "rosic_MidiNoteEvent.h"
-#include "rosic_OnePoleFilter.h" // Restored include
+#include "rosic_OnePoleFilter.h"
 #include <climits>
 
-// #include "rosic_TeeBeeFilter.h"
-#include "../../../../../src/DSP/SSTTeeBeeFilter.h"
+// MultiFilter replaces DualFilter - provides 4 filter types + HP/LP control
+#include "../../../../../src/DSP/MultiFilter.h"
 #include "rosic_AcidSequencer.h"
 #include "rosic_AnalogEnvelope.h"
 #include "rosic_DecayEnvelope.h"
 #include "rosic_EllipticQuarterBandFilter.h"
 #include "rosic_LeakyIntegrator.h"
-#include "rosic_TeeBeeFilter.h" // RESTORED for Dual Architecture
 
 #include <list>
 using namespace std; // for the noteList
@@ -26,75 +25,10 @@ namespace rosic {
 This is a monophonic bass-synth that aims to emulate the sound of the famous
 Roland TB 303 and goes a bit beyond.
 
+Now with MultiFilter support: TB-303 Legacy, SST Diode, Moog Ladder, Korg K35
+Plus configurable HP/LP in feedback and series (pre/post).
+
 */
-
-/** Dual Filter Wrapper */
-class DualFilter {
-public:
-  enum Mode { LEGACY_TB303 = 0, MODERN_SST = 1 };
-
-  void setFilterMode(Mode m) {
-    mode = m;
-    if (mode == MODERN_SST)
-      activeFilter = &modern;
-    else
-      activeFilter = &legacy;
-  }
-  Mode getFilterMode() const { return mode; }
-
-  // Forwarding API
-  void setSampleRate(double sr) {
-    legacy.setSampleRate(sr);
-    modern.setSampleRate(sr);
-  }
-  void setCutoff(double c, bool u = true) {
-    legacy.setCutoff(c, u);
-    modern.setCutoff(c, u);
-  }
-  void setResonance(double r, bool u = true) {
-    legacy.setResonance(r, u);
-    modern.setResonance(r, u);
-  }
-  void setDrive(double d) {
-    legacy.setDrive(d);
-    modern.setDrive(d);
-  }
-  void setMode(int m) {
-    legacy.setMode(m);
-    modern.setMode(m);
-  }
-  void setFeedbackHighpassCutoff(double c) {
-    legacy.setFeedbackHighpassCutoff(c);
-    modern.setFeedbackHighpassCutoff(c);
-  }
-  double getCutoff() const { return activeFilter->getCutoff(); }
-  double getResonance() const { return activeFilter->getResonance(); }
-  double getDrive() const { return activeFilter->getDrive(); }
-  int getMode() const { return activeFilter->getMode(); }
-  // Legacy specific accessor, maybe safe to keep or route to legacy?
-  double getFeedbackHighpassCutoff() const {
-    return legacy.getFeedbackHighpassCutoff();
-  }
-
-  void reset() {
-    legacy.reset();
-    modern.reset();
-  }
-
-  // Dual Processing - Polymorphic dispatch
-  inline double getSample(double in) { return activeFilter->getSample(in); }
-
-  // calculateCoefficients removed as it's not part of ITeeBeeFilter
-  // and checked to be unused by Open303.
-
-  // Expose for direct access if strictly needed
-  TeeBeeFilter legacy;
-  SSTTeeBeeFilter modern;
-
-private:
-  Mode mode = MODERN_SST;
-  ITeeBeeFilter *activeFilter = &modern;
-};
 
 class Open303 {
 
@@ -130,12 +64,36 @@ public:
   /** Sets the filter's resonance amount for the filter (0-100%). */
   void setResonance(double newResonance) { filter.setResonance(newResonance); }
 
-  /** Sets the filter implementation: false=Legacy(Original), true=Modern(SST)
-   */
-  void setFilterImplementation(bool useSST) {
-    filter.setFilterMode(useSST ? DualFilter::MODERN_SST
-                                : DualFilter::LEGACY_TB303);
+  /** Sets the filter type (0=TB303 Legacy, 1=SST Diode, 2=Moog, 3=K35) */
+  void setFilterType(int type) {
+    filter.setFilterType(static_cast<MultiFilter::Type>(type));
   }
+
+  /** Legacy method for backward compatibility */
+  void setFilterImplementation(bool useSST) {
+    filter.setFilterType(useSST ? MultiFilter::SST_DIODE
+                                : MultiFilter::TB303_LEGACY);
+  }
+
+  // ===== MultiFilter HP/LP Control =====
+
+  // Feedback HP/LP (affects resonance character)
+  void setFeedbackHPEnabled(bool enabled) { filter.setFeedbackHPEnabled(enabled); }
+  void setFeedbackHPFreq(double freq) { filter.setFeedbackHPFreq(freq); }
+  void setFeedbackLPEnabled(bool enabled) { filter.setFeedbackLPEnabled(enabled); }
+  void setFeedbackLPFreq(double freq) { filter.setFeedbackLPFreq(freq); }
+
+  // Pre-filters (series, before main filter)
+  void setPreHPEnabled(bool enabled) { filter.setPreHPEnabled(enabled); }
+  void setPreHPFreq(double freq) { filter.setPreHPFreq(freq); }
+  void setPreLPEnabled(bool enabled) { filter.setPreLPEnabled(enabled); }
+  void setPreLPFreq(double freq) { filter.setPreLPFreq(freq); }
+
+  // Post-filters (series, after main filter)
+  void setPostHPEnabled(bool enabled) { filter.setPostHPEnabled(enabled); }
+  void setPostHPFreq(double freq) { filter.setPostHPFreq(freq); }
+  void setPostLPEnabled(bool enabled) { filter.setPostLPEnabled(enabled); }
+  void setPostLPFreq(double freq) { filter.setPostLPFreq(freq); }
 
   /** Sets Global Transpose in semitones. */
   void setGlobalTranspose(int semitones) { globalTranspose = semitones; }
@@ -185,9 +143,9 @@ public:
   }
 
   /** Sets the cutoff frequency for the highpass inside the feedback loop of the
-   * main filter. */
+   * main filter. Uses new MultiFilter API. */
   void setFeedbackHighpass(double newCutoff) {
-    filter.setFeedbackHighpassCutoff(newCutoff);
+    filter.setFeedbackHPFreq(newCutoff);
   }
 
   /** Sets the cutoff frequency for the highpass after the main filter. */
@@ -287,10 +245,10 @@ public:
   /** Returns the cutoff frequency for the highpass before the main filter. */
   double getPreFilterHighpass() const { return highpass1.getCutoff(); }
 
-  /** Retruns the cutoff frequency for the highpass inside the feedback loop of
-  the main filter. */
+  /** Returns the cutoff frequency for the highpass inside the feedback loop of
+  the main filter. Uses new MultiFilter API. */
   double getFeedbackHighpass() const {
-    return filter.getFeedbackHighpassCutoff();
+    return filter.getFeedbackHPFreq();
   }
 
   /** Returns the cutoff frequency for the highpass after the main filter. */
@@ -324,6 +282,18 @@ public:
   /** Returns the amplitudes envelope's release time (in milliseconds). */
   double getAmpRelease() const { return normalAmpRelease; }
 
+  /** Triggers a note (called either directly in noteOn or in getSample when the
+  sequencer is used). */
+  void triggerNote(int noteNumber, bool hasAccent);
+
+  /** Slides to a note (called either directly in noteOn or in getSample when
+  the sequencer is used). */
+  void slideToNote(int noteNumber, bool hasAccent);
+
+  /** Releases a note (called either directly in noteOn or in getSample when the
+  sequencer is used). */
+  void releaseNote(int noteNumber);
+
   //-----------------------------------------------------------------------------------------------
   // audio processing:
 
@@ -345,13 +315,47 @@ public:
   /** Sets the pitchbend value in semitones. */
   void setPitchBend(double newPitchBend);
 
+  /** Copies essential oscillator/envelope state from another Open303 instance
+      and resets all filter states. Used for mono→stereo switch: the target
+      gets matching pitch/phase/envelope but filters warm up from zero over
+      a few milliseconds (masked by a crossfade in the caller). */
+  void syncEssentialStateFrom(const Open303& src)
+  {
+    // --- Oscillator phase (eliminates comb-filtering on switch) ---
+    oscillator.setPhase(src.oscillator.getPhaseIndex());
+
+    // --- Pitch / note state ---
+    oscFreq          = src.oscFreq;
+    currentNote      = src.currentNote;
+    currentVel       = src.currentVel;
+    accentGain       = src.accentGain;
+    idle             = src.idle;
+    slideToNextNote  = src.slideToNextNote;
+    pitchWheelFactor = src.pitchWheelFactor;
+    noteOffCountDown = src.noteOffCountDown;
+
+    // --- Pitch slew (LeakyIntegrator — has public setState) ---
+    pitchSlewLimiter.setState(src.pitchSlewLimiter.getState());
+
+    // --- Reset ALL filters to zero (safe; crossfade hides warmup) ---
+    filter.reset();
+    highpass1.reset();
+    highpass2.reset();
+    allpass.reset();
+    notch.reset();
+    ampDeClicker.reset();
+    antiAliasFilter.reset();
+    rc1.reset();
+    rc2.reset();
+  }
+
   //-----------------------------------------------------------------------------------------------
   // embedded objects:
 
   MipMappedWaveTable waveTable1, waveTable2;
   BlendOscillator oscillator;
-  // SSTTeeBeeFilter filter; // REPLACED by DualFilter
-  DualFilter filter;
+  // MultiFilter replaces DualFilter - supports 4 filter types + HP/LP control
+  MultiFilter filter;
   AnalogEnvelope ampEnv;
   DecayEnvelope mainEnv;
   LeakyIntegrator pitchSlewLimiter;
@@ -364,18 +368,6 @@ public:
   AcidSequencer sequencer;
 
 protected:
-  /** Triggers a note (called either directly in noteOn or in getSample when the
-  sequencer is used). */
-  void triggerNote(int noteNumber, bool hasAccent);
-
-  /** Slides to a note (called either directly in noteOn or in getSample when
-  the sequencer is used). */
-  void slideToNote(int noteNumber, bool hasAccent);
-
-  /** Releases a note (called either directly in noteOn or in getSample when the
-  sequencer is used). */
-  void releaseNote(int noteNumber);
-
   /** Sets the decay-time of the main envelope and updates the normalizers n1,
    * n2 accordingly. */
   void setMainEnvDecay(double newDecay);
